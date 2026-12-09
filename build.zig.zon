@@ -5,8 +5,8 @@
 
     .dependencies = .{
         .h2o = .{
-            .url = "git+https://github.com/h2o/h2o.git?ref=master#18a1f0f0d08eafc648af9373b088a364ed29e61b",
-            .hash = "N-V-__8AAE4VqgF4J_6IXPSrk0_Z0Lo-CZA9GTSYP0yd-i_B",
+            .url = "git+https://github.com/h2o/h2o.git?ref=master#52a347613224200d184b8272815bc5fa8cdd5878",
+            .hash = "N-V-__8AAMjCrAEyxTtBak9i2KhQta2oZLqpVT5RjEXTu8LM",
         },
         .wslay = .{
             .url = "https://github.com/tatsuhiro-t/wslay/archive/refs/tags/release-1.1.1.tar.gz",

@@ -1,8 +1,8 @@
 {
-  "N-V-__8AAE4VqgF4J_6IXPSrk0_Z0Lo-CZA9GTSYP0yd-i_B": {
+  "N-V-__8AAMjCrAEyxTtBak9i2KhQta2oZLqpVT5RjEXTu8LM": {
     "name": "h2o",
-    "url": "git+https://github.com/h2o/h2o.git?ref=master#18a1f0f0d08eafc648af9373b088a364ed29e61b",
-    "hash": "sha256-UWcZH+UCM4o7wxQ5Nky2LAKsJiibkwko0pVdC6gp8rM="
+    "url": "git+https://github.com/h2o/h2o.git?ref=master#52a347613224200d184b8272815bc5fa8cdd5878",
+    "hash": "sha256-j2RCYgRTFidDxebpKR4sqNmYsnAG/aX9K2iA+FYlELA="
   },
   "N-V-__8AADdLBADNETOk9pvYZ-k7F8a08-U43YCrYSlxu621": {
     "name": "wslay",
