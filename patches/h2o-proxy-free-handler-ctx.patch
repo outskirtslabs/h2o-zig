@@ -1,0 +1,16 @@
+Free the per-context reverse-proxy handler context on dispose
+
+on_context_init allocates one rp_handler_context_t per context and handler.
+on_context_dispose frees its client_ctx but not the struct, so each
+h2o_context_dispose leaks 48 bytes per reverse-proxy handler.
+
+--- a/lib/handler/proxy.c
++++ b/lib/handler/proxy.c
+@@ -122,6 +122,7 @@
+             h2o_destroy_proxy_http3_context(handler_ctx->client_ctx->http3);
+         free(handler_ctx->client_ctx);
+     }
++    free(handler_ctx);
+ 
+     h2o_socketpool_unregister_loop(self->sockpool, ctx->loop);
+ }
