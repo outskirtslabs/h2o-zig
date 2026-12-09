@@ -1,0 +1,29 @@
+Do not send cancelled hostinfo lookups to the receiver
+
+A lookup thread that finishes after h2o_hostinfo_getaddr_cancel must not touch
+the receiver, which h2o_context_dispose can free right after the cancel.
+
+--- a/lib/common/hostinfo.c
++++ b/lib/common/hostinfo.c
+@@ -116,7 +116,20 @@
+         req->_out.ai = res;
+     }
+ 
+-    h2o_multithread_send_message(req->_receiver, &req->_out.message);
++    /* Hold the lock while sending, so that the receiver is no longer touched once h2o_hostinfo_getaddr_cancel returns. The
++     * receiver might be disposed right after the request is cancelled. */
++    pthread_mutex_lock(&queue.mutex);
++    if (req->_cb != NULL) {
++        h2o_multithread_send_message(req->_receiver, &req->_out.message);
++        req = NULL;
++    }
++    pthread_mutex_unlock(&queue.mutex);
++
++    if (req != NULL) {
++        if (req->_out.ai != NULL)
++            freeaddrinfo(req->_out.ai);
++        free(req);
++    }
+ }
+ 
+ static void *lookup_thread_main(void *_unused)

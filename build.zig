@@ -97,6 +97,7 @@ const h2o_patches = [_][]const u8{
     "patches/h2o-3828-reconcile-write-interest-before-completion.patch",
     "patches/h2o-3856-skip-zero-length-recvbuf-memcpy.patch",
     "patches/h2o-proxy-free-handler-ctx.patch",
+    "patches/h2o-hostinfo-cancel-delivery.patch",
 };
 
 const PatchedSource = struct {
