@@ -95,9 +95,11 @@
           packages = [
             # This is all we need for the zig build
             zig
+            # zon2lock expects `zig fetch --save` to unpack into the zig-pkg
+            # directory of its temporary directory (zig2nix
+            # src/zig2nix/src/zon2lock.zig), so it must not see ZIG_LOCAL_PKG_DIR.
             (pkgs.writeShellScriptBin "zig2nix" ''
-              # zig2nix changes working directory while fetching; use an absolute, versioned cache.
-              export ZIG_GLOBAL_CACHE_DIR="$(${pkgs.coreutils}/bin/realpath -m "''${ZIG_GLOBAL_CACHE_DIR:-$PWD/.zig-cache-global}/zig2nix-0.17")"
+              unset ZIG_LOCAL_PKG_DIR
               exec ${zig2nixEnv.zig2nix}/bin/zig2nix "$@"
             '')
             pkgs.git
@@ -134,9 +136,15 @@
               name = "APPLE_SDK_PATH";
               value = "${apple-sdk}";
             }
+            # Zig keeps its build cache and unpacked dependencies in the project
+            # by default, so every checkout would compile H2O and BoringSSL again.
             {
-              name = "ZIG_GLOBAL_CACHE_DIR";
-              value = ".zig-cache-global";
+              name = "ZIG_LOCAL_CACHE_DIR";
+              eval = "\${ZIG_LOCAL_CACHE_DIR:-\${XDG_CACHE_HOME:-$HOME/.cache}/zig}";
+            }
+            {
+              name = "ZIG_LOCAL_PKG_DIR";
+              eval = "\${ZIG_LOCAL_PKG_DIR:-\${XDG_CACHE_HOME:-$HOME/.cache}/zig/pkg}";
             }
             {
               name = "PKG_CONFIG_PATH";
