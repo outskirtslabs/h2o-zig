@@ -9,7 +9,7 @@ const WslayBuildResult = struct {
 
 fn addWslay(
     b: *std.Build,
-    dep: *std.Build.Dependency,
+    dep: PatchedSource,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
     needs_pic: bool,
@@ -100,6 +100,10 @@ const h2o_patches = [_][]const u8{
     "patches/h2o-hostinfo-cancel-delivery.patch",
 };
 
+const wslay_patches = [_][]const u8{
+    "patches/wslay-close-and-protocol-errors.patch",
+};
+
 const PatchedSource = struct {
     b: *std.Build,
     root: std.Build.LazyPath,
@@ -148,7 +152,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .pie = needs_pic,
     });
-    const wslay_dep = b.dependency("wslay", .{});
+    const wslay_dep = patchSource(b, b.dependency("wslay", .{}), &wslay_patches);
     const wslay = addWslay(b, wslay_dep, target, optimize, needs_pic);
 
     const h2o = b.addLibrary(.{
@@ -445,27 +449,34 @@ pub fn build(b: *std.Build) void {
     bundle_h2o.addFileArg(h2o.getEmittedBin());
     for (bundled_archives.items) |archive| bundle_h2o.addFileArg(archive);
 
-    const required_features = b.addExecutable(.{
-        .name = "required-features",
-        .root_module = b.createModule(.{
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-    required_features.root_module.addCSourceFile(.{
-        .file = b.path("test/required_features.c"),
-        .flags = cflags_slice,
-    });
-    required_features.root_module.addIncludePath(h2o.getEmittedIncludeTree());
-    required_features.root_module.addObjectFile(bundled_h2o);
-    required_features.root_module.link_libc = true;
-    required_features.root_module.link_libcpp = true;
-    required_features.root_module.linkSystemLibrary("pthread", .{});
-    required_features.root_module.linkSystemLibrary("dl", .{});
-    required_features.root_module.linkSystemLibrary("m", .{});
-    const run_required_features = b.addRunArtifact(required_features);
-    const test_step = b.step("test", "Verify required h2o build features");
-    test_step.dependOn(&run_required_features.step);
+    const test_step = b.step("test", "Verify required h2o build features and the carried patches");
+    const tests = [_][]const u8{
+        "required_features",
+        "wslay_close_rules",
+    };
+    for (tests) |name| {
+        const exe = b.addExecutable(.{
+            .name = name,
+            .root_module = b.createModule(.{
+                .target = target,
+                .optimize = optimize,
+            }),
+        });
+        exe.root_module.addCSourceFile(.{
+            .file = b.path(b.fmt("test/{s}.c", .{name})),
+            .flags = cflags_slice,
+        });
+        exe.root_module.addIncludePath(h2o.getEmittedIncludeTree());
+        exe.root_module.addObjectFile(bundled_h2o);
+        exe.root_module.link_libc = true;
+        exe.root_module.link_libcpp = true;
+        exe.root_module.linkSystemLibrary("pthread", .{});
+        exe.root_module.linkSystemLibrary("dl", .{});
+        exe.root_module.linkSystemLibrary("m", .{});
+        const run = b.addRunArtifact(exe);
+        run.expectExitCode(0);
+        test_step.dependOn(&run.step);
+    }
 
     h2o.installHeader(h2o_dep.path("include/h2o.h"), "h2o.h");
     h2o.installHeadersDirectory(h2o_dep.path("include/h2o"), "h2o", .{});

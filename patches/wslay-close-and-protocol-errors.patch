@@ -1,0 +1,64 @@
+Close with 1002 on frame errors, and check Close reasons and message sizes
+
+Four fixes in wslay_event_recv:
+
+- A Close with a 1-byte payload queues Close 1002. It was treated as a Close
+  with no status code.
+- The UTF-8 check of a Close reason skips the 2 status code bytes by their
+  offset in the frame. It skipped the first 2 bytes of each input chunk, so the
+  result depended on how the transport split the frame.
+- A frame error that wslay_frame_recv reports (a control frame over 125 bytes
+  or without FIN, a length that is not minimal, a 64-bit length with the top
+  bit set) queues Close 1002 and returns 0, as other protocol errors do. It
+  queued an empty Close and returned WSLAY_ERR_CALLBACK_FAILURE.
+- In no-buffering mode, the frame length of a data frame is added to the
+  message length, so the max_recv_msg_length check covers the whole message
+  and not only the current frame.
+
+--- a/lib/wslay_event.c
++++ b/lib/wslay_event.c
+@@ -633,6 +633,8 @@
+             ctx->read_enabled = 0;
+             return r;
+           }
++        } else {
++          ctx->imsg->msg_length += iocb.payload_length;
+         }
+       }
+       /* If RSV1 bit is set then it is too early for utf-8 validation */
+@@ -641,7 +643,7 @@
+             ctx->imsg->opcode == WSLAY_CONNECTION_CLOSE) {
+         size_t i;
+         if(ctx->imsg->opcode == WSLAY_CONNECTION_CLOSE) {
+-          i = 2;
++          i = ctx->ipayloadoff < 2 ? 2 - (size_t)ctx->ipayloadoff : 0;
+         } else {
+           i = 0;
+         }
+@@ -717,6 +719,13 @@
+                 }
+                 reason = msg+2;
+                 reason_length = ctx->imsg->msg_length-2;
++              } else if(ctx->imsg->msg_length == 1) {
++                free(msg);
++                if((r = wslay_event_queue_close_wrapper
++                    (ctx, WSLAY_CODE_PROTOCOL_ERROR, NULL, 0)) != 0) {
++                  return r;
++                }
++                break;
+               } else {
+                 reason = NULL;
+                 reason_length = 0;
+@@ -759,6 +768,12 @@
+         }
+         ctx->ipayloadlen = ctx->ipayloadoff = 0;
+       }
++    } else if(r == WSLAY_ERR_PROTO) {
++      if((r = wslay_event_queue_close_wrapper
++          (ctx, WSLAY_CODE_PROTOCOL_ERROR, NULL, 0)) != 0) {
++        return r;
++      }
++      break;
+     } else {
+       if(r != WSLAY_ERR_WANT_READ ||
+          (ctx->error != WSLAY_ERR_WOULDBLOCK && ctx->error != 0)) {
