@@ -1,0 +1,127 @@
+Export a public function to reset an HTTP/3 server stream
+
+A handler that needs to abort a single HTTP/3 stream cannot call
+quicly_reset_stream and quicly_request_stop directly without bypassing H2O's
+stream state machine. The stream stays in SEND_BODY so a later h2o_sendvec
+hits assert(quicly_sendstate_is_open) in do_send, and request disposal waits
+for quicly's stream_is_destroyable, so a peer that ignores STOP_SENDING pins
+the request.
+
+Add h2o_http3_reset_stream(h2o_req_t *req, quicly_error_t errnum) to
+h2o/http3_server.h. Callers invoke it on the connection's event loop on a
+separate turn for a live request, never from inside a callback of that stream.
+It returns without acting if request disposal has started or the QUIC
+connection is closing, clears request-streaming callbacks, runs shutdown_stream
+when the stream is not yet in CLOSE_WAIT, queues deferred request disposal on
+delayed_streams.req_disposal so disposal runs without waiting for the peer and
+a follow-up send in the same turn is ignored, and schedules the QUIC timer.
+
+diff --git a/include/h2o/http3_server.h b/include/h2o/http3_server.h
+index abf5bd5..03c9f43 100644
+--- a/include/h2o/http3_server.h
++++ b/include/h2o/http3_server.h
+@@ -64,6 +64,15 @@ void h2o_http3_server_amend_quicly_context(h2o_globalconf_t *conf, quicly_contex
+  * for other purposes than serving HTTP response (e.g., that created by http3client).
+  */
+ h2o_conn_t *h2o_http3_get_connection(quicly_conn_t *quic);
++/**
++ * Sends STOP_SENDING and RESET_STREAM with `errnum` (an `H2O_HTTP3_ERROR_*` application error code, such as
++ * `H2O_HTTP3_ERROR_REQUEST_CANCELLED`), moves the stream of `req` to CLOSE_WAIT so later sends are ignored, and schedules deferred
++ * request disposal without waiting for the peer to close the stream. Call on the connection's event loop on a separate turn for a
++ * live request, never from inside a callback of that stream (`on_req`, generator `proceed`/`stop`, or `write_req.cb`). Calling
++ * after request disposal has started or after the QUIC connection started closing is a no-op. A live stream on a connection that
++ * has sent GOAWAY is still reset while the QUIC connection is connected. `req` must be a request of an HTTP/3 server connection.
++ */
++void h2o_http3_reset_stream(h2o_req_t *req, quicly_error_t errnum);
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/lib/http3/server.c b/lib/http3/server.c
+index 7406b44..336e18f 100644
+--- a/lib/http3/server.c
++++ b/lib/http3/server.c
+@@ -126,6 +126,10 @@ struct st_h2o_http3_server_conn_t {
+          * holds streams in RECV_HEADERS state whose header blocks are blocked by QPACK dynamic table references.
+          */
+         h2o_linklist_t qpack_blocked;
++        /**
++         * holds streams in CLOSE_WAIT state whose request disposal was deferred by `h2o_http3_reset_stream`.
++         */
++        h2o_linklist_t req_disposal;
+     } delayed_streams;
+     /**
+      * number of streams currently on `delayed_streams.qpack_blocked`; checked against the decoder's max_blocked.
+@@ -1366,6 +1370,19 @@ static void run_delayed(h2o_timer_t *timer)
+             h2o_process_request(&stream->req);
+         }
+ 
++        /* dispose requests reset by h2o_http3_reset_stream without waiting for transport stream closure */
++        while (!h2o_linklist_is_empty(&conn->delayed_streams.req_disposal)) {
++            struct st_h2o_http3_server_stream_t *stream =
++                H2O_STRUCT_FROM_MEMBER(struct st_h2o_http3_server_stream_t, link, conn->delayed_streams.req_disposal.next);
++            assert(stream->state == H2O_HTTP3_SERVER_STREAM_STATE_CLOSE_WAIT);
++            h2o_linklist_unlink(&stream->link);
++            if (!stream->req_disposed) {
++                stream->req_disposed = 1;
++                record_stream_stats(stream);
++                h2o_dispose_request(&stream->req);
++            }
++        }
++
+     } while (made_progress);
+ 
+     h2o_quic_schedule_timer(&conn->h3.super);
+@@ -2328,6 +2345,7 @@ static void on_h3_destroy(h2o_quic_conn_t *h3_)
+     assert(h2o_linklist_is_empty(&conn->delayed_streams.req_streaming));
+     assert(h2o_linklist_is_empty(&conn->delayed_streams.pending));
+     assert(h2o_linklist_is_empty(&conn->delayed_streams.qpack_blocked));
++    assert(h2o_linklist_is_empty(&conn->delayed_streams.req_disposal));
+     assert(conn->num_qpack_blocked == 0);
+     assert(h2o_linklist_is_empty(&conn->streams_resp_settings_blocked));
+     assert(conn->scheduler.reqs.active.smallest_urgency >= H2O_ABSPRIO_NUM_URGENCY_LEVELS);
+@@ -2411,6 +2429,7 @@ h2o_http3_conn_t *h2o_http3_server_accept(h2o_http3_server_ctx_t *ctx, quicly_ad
+     h2o_linklist_init_anchor(&conn->delayed_streams.req_streaming);
+     h2o_linklist_init_anchor(&conn->delayed_streams.pending);
+     h2o_linklist_init_anchor(&conn->delayed_streams.qpack_blocked);
++    h2o_linklist_init_anchor(&conn->delayed_streams.req_disposal);
+     h2o_linklist_init_anchor(&conn->streams_resp_settings_blocked);
+     h2o_timer_init(&conn->timeout, run_delayed);
+     memset(&conn->num_streams, 0, sizeof(conn->num_streams));
+@@ -2500,6 +2519,37 @@ h2o_conn_t *h2o_http3_get_connection(quicly_conn_t *quic)
+     return &conn->super;
+ }
+ 
++void h2o_http3_reset_stream(h2o_req_t *req, quicly_error_t errnum)
++{
++    assert(req->conn->callbacks->get_req_id == get_req_id && "not a request of an HTTP/3 server connection");
++    assert(QUICLY_ERROR_IS_QUIC_APPLICATION(errnum) && "errnum must be an H2O_HTTP3_ERROR_* application error code");
++    if (!QUICLY_ERROR_IS_QUIC_APPLICATION(errnum))
++        errnum = H2O_HTTP3_ERROR_INTERNAL;
++
++    struct st_h2o_http3_server_stream_t *stream = H2O_STRUCT_FROM_MEMBER(struct st_h2o_http3_server_stream_t, req, req);
++    struct st_h2o_http3_server_conn_t *conn = get_conn(stream);
++
++    assert(!stream->proceed_while_sending && "must not be called from inside a stream callback");
++    if (stream->req_disposed || quicly_get_state(conn->h3.super.quic) >= QUICLY_STATE_CLOSING)
++        return;
++
++    stream->req.write_req.cb = NULL;
++    stream->req.write_req.ctx = NULL;
++    stream->req.forward_datagram.write_ = NULL;
++    stream->req.proceed_req = NULL;
++    if (h2o_linklist_is_linked(&stream->link_resp_settings_blocked))
++        h2o_linklist_unlink(&stream->link_resp_settings_blocked);
++
++    if (stream->state < H2O_HTTP3_SERVER_STREAM_STATE_CLOSE_WAIT)
++        shutdown_stream(stream, errnum, errnum, 1, 0);
++
++    if (!h2o_linklist_is_linked(&stream->link)) {
++        h2o_linklist_insert(&conn->delayed_streams.req_disposal, &stream->link);
++        request_run_delayed(conn);
++        h2o_quic_schedule_timer(&conn->h3.super);
++    }
++}
++
+ static void graceful_shutdown_close_straggler(h2o_timer_t *entry)
+ {
+     struct st_h2o_http3_server_conn_t *conn =
