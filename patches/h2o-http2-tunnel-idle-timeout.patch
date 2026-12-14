@@ -1,0 +1,92 @@
+Let an HTTP/2 stream hold the connection idle timeout
+
+A handler that runs its own idle and keepalive timers for a long-lived stream,
+such as a WebSocket tunnel, cannot stop http2.idle_timeout from closing the
+connection while the stream is silent. Add h2o_http2_hold_idle_timeout to
+h2o/http2.h. It takes a request of an HTTP/2 server connection, marks its
+stream and counts the stream on the connection. update_idle_timeout links no
+idle timer while the count is not 0. Unregistering the stream clears the mark,
+so the idle timer comes back when the stream ends. Other streams keep today's
+behavior.
+
+--- a/include/h2o/http2.h
++++ b/include/h2o/http2.h
+@@ -40,6 +40,11 @@
+ 
+ void h2o_http2_accept(h2o_accept_ctx_t *ctx, h2o_socket_t *sock, struct timeval connected_at);
+ int h2o_http2_handle_upgrade(h2o_req_t *req, struct timeval connected_at);
++/**
++ * Stops the idle timer of the HTTP/2 connection of `req` until the stream of `req` closes. For a tunnel whose handler runs its own
++ * idle and keepalive timers. `req` must be a request of an HTTP/2 server connection.
++ */
++void h2o_http2_hold_idle_timeout(h2o_req_t *req);
+ 
+ #ifdef __cplusplus
+ }
+--- a/include/h2o/http2_internal.h
++++ b/include/h2o/http2_internal.h
+@@ -115,6 +115,10 @@
+      * see h2o_http2_conn_t::num_streams.blocked_by_server
+      */
+     unsigned blocked_by_server : 1;
++    /**
++     * see h2o_http2_conn_t::num_streams.idle_timeout_held
++     */
++    unsigned holds_idle_timeout : 1;
+     /**
+      * if the stream was reset by peer sending an RST_STREAM
+      */
+@@ -192,6 +196,11 @@
+          * number of CONNECT tunnels inflight (this is a proper subset of `_req_streaming_in_progress`)
+          */
+         uint32_t tunnel;
++        /**
++         * number of streams whose handler keeps its own timers (see `h2o_http2_hold_idle_timeout`); the idle timer of the
++         * connection is not set while this is not zero
++         */
++        uint32_t idle_timeout_held;
+     } num_streams;
+     /* internal */
+     h2o_http2_scheduler_node_t scheduler;
+--- a/lib/http2/connection.c
++++ b/lib/http2/connection.c
+@@ -158,6 +158,10 @@
+     if (conn->num_streams.blocked_by_server != 0)
+         return;
+ 
++    /* a stream that runs its own timers holds the idle timeout */
++    if (conn->num_streams.idle_timeout_held != 0)
++        return;
++
+ SetTimeout:
+     conn->_timeout_entry.cb = on_idle_timeout;
+     h2o_timer_link(conn->super.ctx->loop, conn->super.ctx->globalconf->http2.idle_timeout, &conn->_timeout_entry);
+@@ -334,6 +338,11 @@
+     if (stream->blocked_by_server)
+         h2o_http2_stream_set_blocked_by_server(conn, stream, 0);
+ 
++    if (stream->holds_idle_timeout) {
++        stream->holds_idle_timeout = 0;
++        --conn->num_streams.idle_timeout_held;
++    }
++
+     /* Decrement reset_budget if the stream was reset by peer or by peer's invalid action, otherwise increment. By doing so, we
+      * penalize connections that generate resets for >50% of requests. */
+     if (stream->reset_by_peer || stream->reset_by_peer_action) {
+@@ -2098,3 +2107,16 @@
+     h2o_destroy_connection(&http2conn->super);
+     return -1;
+ }
++
++void h2o_http2_hold_idle_timeout(h2o_req_t *req)
++{
++    assert(req->conn->callbacks->get_req_id == get_req_id && "not a request of an HTTP/2 server connection");
++    h2o_http2_conn_t *conn = (void *)req->conn;
++    h2o_http2_stream_t *stream = H2O_STRUCT_FROM_MEMBER(h2o_http2_stream_t, req, req);
++
++    if (stream->holds_idle_timeout)
++        return;
++    stream->holds_idle_timeout = 1;
++    ++conn->num_streams.idle_timeout_held;
++    update_idle_timeout(conn);
++}
