@@ -98,6 +98,7 @@ const h2o_patches = [_][]const u8{
     "patches/h2o-3856-skip-zero-length-recvbuf-memcpy.patch",
     "patches/h2o-proxy-free-handler-ctx.patch",
     "patches/h2o-hostinfo-cancel-delivery.patch",
+    "patches/h2o-httpclient-upgrade-follows-selector.patch",
 };
 
 const wslay_patches = [_][]const u8{

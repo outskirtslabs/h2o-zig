@@ -1,0 +1,38 @@
+Let an upgrade follow the protocol selector
+
+h2o_httpclient_connect sends every upgrade other than a CONNECT or CONNECT-UDP
+tunnel over HTTP/1.1, and a TODO asks for a knob. Add one bit to
+h2o_httpclient_ctx_t, upgrade_follows_selector, default 0. When it is 1, such
+an upgrade uses the HTTP version that protocol_selector chooses, so a client
+that returns method CONNECT from on_connect sends an extended CONNECT with
+:protocol, :scheme and :path over HTTP/2 or HTTP/3. With the default, nothing
+changes.
+
+--- a/include/h2o/httpclient.h
++++ b/include/h2o/httpclient.h
+@@ -177,6 +177,11 @@
+     size_t max_buffer_size;
+     unsigned tunnel_enabled : 1;
+     unsigned force_cleartext_http2 : 1;
++    /**
++     * If set, an upgrade other than a CONNECT or CONNECT-UDP tunnel uses the HTTP version chosen by `protocol_selector`, and goes
++     * out over HTTP/2 or HTTP/3 as an extended CONNECT (RFC 8441, RFC 9220). If not set, such an upgrade always uses HTTP/1.1.
++     */
++    unsigned upgrade_follows_selector : 1;
+ 
+     struct st_h2o_httpclient_protocol_selector_t {
+         h2o_httpclient_protocol_ratio_t ratio;
+--- a/lib/common/httpclient.c
++++ b/lib/common/httpclient.c
+@@ -245,9 +245,8 @@
+     size_t selected_protocol = select_protocol(&ctx->protocol_selector);
+ 
+     /* adjust selected protocol if the attempt is to create a tunnel */
+-    if (upgrade_to != NULL) {
+-        /* TODO provide a knob to map each upgrade token to some, all, or no HTTP version. Until that is done, upgrade other than to
+-         * a CONNECT and CONNECT-UDP tunnel is directed to H1. */
++    if (upgrade_to != NULL && !ctx->upgrade_follows_selector) {
++        /* Unless `upgrade_follows_selector` is set, upgrade other than to a CONNECT and CONNECT-UDP tunnel is directed to H1. */
+         if (upgrade_to != h2o_httpclient_upgrade_to_connect && strcmp(upgrade_to, "connect-udp") != 0)
+             selected_protocol = PROTOCOL_SELECTOR_H1;
+     }
