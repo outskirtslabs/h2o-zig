@@ -99,6 +99,7 @@ const h2o_patches = [_][]const u8{
     "patches/h2o-proxy-free-handler-ctx.patch",
     "patches/h2o-hostinfo-cancel-delivery.patch",
     "patches/h2o-http2-tunnel-idle-timeout.patch",
+    "patches/h2o-http2-reset-stream.patch",
     "patches/h2o-httpclient-upgrade-follows-selector.patch",
 };
 
@@ -456,6 +457,7 @@ pub fn build(b: *std.Build) void {
         "required_features",
         "wslay_close_rules",
         "http2_tunnel_idle",
+        "http2_reset_stream",
     };
     for (tests) |name| {
         const exe = b.addExecutable(.{

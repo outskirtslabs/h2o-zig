@@ -1,0 +1,85 @@
+Export a public function to reset an HTTP/2 server stream
+
+A handler that needs to abort a single HTTP/2 stream has no safe public path
+once the peer has sent END_STREAM (clearing req->proceed_req) while a response
+send is in flight or the stream output window is zero. Calling h2o_send with
+H2O_SEND_STATE_ERROR asserts stream->_data.size == 0 or stalls when
+output_window <= 0, close_idle_connection sends GOAWAY for the whole
+connection, and the internal reset helpers live in h2o/http2_internal.h which
+requires khash.h.
+
+Add h2o_http2_reset_stream(h2o_req_t *req, int32_t errnum) to h2o/http2.h.
+Callers invoke it on the connection's event loop on a separate turn for a live
+request, never from inside a callback of that stream. It validates errnum (an
+H2O_HTTP2_ERROR_* constant, defined as non-positive in H2O, clamped to
+H2O_HTTP2_ERROR_INTERNAL in non-assert builds), returns without acting if the
+connection is closing or the stream is already closed, closes any open request
+body state, queues RST_STREAM with errnum, drops queued response vectors,
+deactivates the stream scheduler, transitions the stream to END_STREAM, and
+links it into streams_to_proceed so disposal runs on write completion. No
+existing H2O code path is modified.
+
+diff --git a/include/h2o/http2.h b/include/h2o/http2.h
+index 9259d83..c35ea98 100644
+--- a/include/h2o/http2.h
++++ b/include/h2o/http2.h
+@@ -45,6 +45,14 @@ int h2o_http2_handle_upgrade(h2o_req_t *req, struct timeval connected_at);
+  * idle and keepalive timers. `req` must be a request of an HTTP/2 server connection.
+  */
+ void h2o_http2_hold_idle_timeout(h2o_req_t *req);
++/**
++ * Sends RST_STREAM with `errnum` (an `H2O_HTTP2_ERROR_*` constant, such as `H2O_HTTP2_ERROR_CANCEL`, which H2O defines as
++ * non-positive values) and closes the stream of `req` on the next write completion. Call on the connection's event loop on a
++ * separate turn for a live request, never from inside a callback of that stream (`on_req`, generator `proceed`/`stop`, or
++ * `write_req.cb`). Calling on a stream that is already closed or reset, or after the connection started closing, is a no-op. A
++ * live stream on a connection that has sent GOAWAY is still reset. `req` must be a request of an HTTP/2 server connection.
++ */
++void h2o_http2_reset_stream(h2o_req_t *req, int32_t errnum);
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/lib/http2/connection.c b/lib/http2/connection.c
+index 684e73f..3baa5f3 100644
+--- a/lib/http2/connection.c
++++ b/lib/http2/connection.c
+@@ -2120,3 +2120,40 @@ void h2o_http2_hold_idle_timeout(h2o_req_t *req)
+     ++conn->num_streams.idle_timeout_held;
+     update_idle_timeout(conn);
+ }
++
++void h2o_http2_reset_stream(h2o_req_t *req, int32_t errnum)
++{
++    assert(req->conn->callbacks->get_req_id == get_req_id && "not a request of an HTTP/2 server connection");
++    assert(-H2O_HTTP2_ERROR_MAX < errnum && errnum <= 0 && "errnum must be an H2O_HTTP2_ERROR_* constant");
++    if (errnum <= -H2O_HTTP2_ERROR_MAX || errnum > 0)
++        errnum = H2O_HTTP2_ERROR_INTERNAL;
++
++    h2o_http2_conn_t *conn = (void *)req->conn;
++    h2o_http2_stream_t *stream = H2O_STRUCT_FROM_MEMBER(h2o_http2_stream_t, req, req);
++
++    if (conn->state >= H2O_HTTP2_CONN_STATE_IS_CLOSING)
++        return;
++
++    int req_body_open =
++        stream->req_body.state != H2O_HTTP2_REQ_BODY_NONE && stream->req_body.state < H2O_HTTP2_REQ_BODY_CLOSE_DELIVERED;
++    if (stream->state == H2O_HTTP2_STREAM_STATE_END_STREAM && !req_body_open)
++        return;
++
++    stream->delayed_rst_stream_no_error = 0;
++    stream->req.write_req.cb = NULL;
++    stream->req.write_req.ctx = NULL;
++    if (req_body_open) {
++        stream->req.proceed_req = NULL;
++        set_req_body_state(conn, stream, H2O_HTTP2_REQ_BODY_CLOSE_DELIVERED);
++    }
++
++    stream_send_error(conn, stream->stream_id, (int)errnum);
++    if (stream->state <= H2O_HTTP2_STREAM_STATE_SEND_HEADERS && h2o_linklist_is_linked(&stream->_link))
++        h2o_linklist_unlink(&stream->_link);
++    if (stream->state != H2O_HTTP2_STREAM_STATE_END_STREAM)
++        h2o_http2_stream_set_state(conn, stream, H2O_HTTP2_STREAM_STATE_END_STREAM);
++    stream->_data.size = 0;
++    h2o_http2_scheduler_deactivate(&stream->_scheduler);
++    if (!h2o_linklist_is_linked(&stream->_link))
++        h2o_linklist_insert(&conn->_write.streams_to_proceed, &stream->_link);
++}
