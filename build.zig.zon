@@ -17,8 +17,8 @@
             .hash = "N-V-__8AADeSNwCAtCXEaVDOpYKVEwzI_t4kH_e8MqWuSIdE",
         },
         .zstd = .{
-            .url = "git+https://github.com/allyourcodebase/zstd.git?ref=1.5.7-2#4ccb01e6fceae86fb9fe36c60b8a103cdc058155",
-            .hash = "zstd-1.5.7-2-KEItkAMwAADNhCbGaImKrjXjnSA51jcqEbGCA3RasVZ9",
+            .url = "git+https://github.com/Ramblurr/zstd.git?ref=h2o-zig/zstd-1.6.0#d9bc54848aae335c0e258b86a6a92e2b321948e0",
+            .hash = "zstd-1.6.0-KEItkAEwAABlCD0BPghsox8m0CLeDW7iZhGNQWz0k3VQ",
         },
         .boringssl = .{
             .url = "git+https://github.com/Ramblurr/boringssl.git?ref=h2o-zig/boringssl-0.20261208.0-pic#37421e0a2ec3c4628c734b2599f1b46e16360e15",

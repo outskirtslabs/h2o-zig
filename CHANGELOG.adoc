@@ -13,8 +13,8 @@ compatibility. Check the notes below for breaking changes warnings.
 
 * Require Zig 0.17.1.
 * Update H2O to upstream master `52a347613224200d184b8272815bc5fa8cdd5878`.
-* Update BoringSSL to `0.20261208.0`, Brotli to 1.2.1, zlib to 1.4, and
-  libaegis to 0.10.7.
+* Update BoringSSL to `0.20261208.0`, Brotli to 1.2.1, zlib to 1.4, zstd to
+  1.6.0, and libaegis to 0.10.7.
 * Install one bundled `libh2o-evloop.a` instead of separate TLS
   and wslay archives. The public include tree now contains the selected TLS
   and wslay headers.
