@@ -7,6 +7,56 @@ const WslayBuildResult = struct {
     generated_include_dir: std.Build.LazyPath,
 };
 
+fn addZlib(
+    b: *std.Build,
+    dep: *std.Build.Dependency,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    needs_pic: bool,
+) *std.Build.Step.Compile {
+    const zlib = b.addLibrary(.{
+        .name = "z",
+        .root_module = b.createModule(.{
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .pic = needs_pic,
+        }),
+        .linkage = .static,
+    });
+    const base_flags = [_][]const u8{
+        "-DHAVE_SYS_TYPES_H",
+        "-DHAVE_STDINT_H",
+        "-DHAVE_STDDEF_H",
+        "-DZ_HAVE_UNISTD_H",
+    };
+    const pic_flags = base_flags ++ [_][]const u8{"-fPIC"};
+    zlib.root_module.addCSourceFiles(.{
+        .root = dep.path(""),
+        .files = &.{
+            "adler32.c",
+            "compress.c",
+            "crc32.c",
+            "deflate.c",
+            "gzclose.c",
+            "gzlib.c",
+            "gzread.c",
+            "gzwrite.c",
+            "infback.c",
+            "inffast.c",
+            "inflate.c",
+            "inftrees.c",
+            "trees.c",
+            "uncompr.c",
+            "zutil.c",
+        },
+        .flags = if (needs_pic) &pic_flags else &base_flags,
+    });
+    zlib.installHeader(dep.path("zlib.h"), "zlib.h");
+    zlib.installHeader(dep.path("zconf.h"), "zconf.h");
+    return zlib;
+}
+
 fn addWslay(
     b: *std.Build,
     dep: PatchedSource,
@@ -141,11 +191,7 @@ pub fn build(b: *std.Build) void {
     const is_macos_cross = target.result.os.tag == .macos and @import("builtin").os.tag != .macos;
 
     const h2o_dep = patchSource(b, b.dependency("h2o", .{}), &h2o_patches);
-    const zlib = b.dependency("zlib", .{
-        .target = target,
-        .optimize = optimize,
-        .pie = needs_pic,
-    });
+    const zlib_lib = addZlib(b, b.dependency("zlib", .{}), target, optimize, needs_pic);
     const zstd = b.dependency("zstd", .{
         .target = target,
         .optimize = optimize,
@@ -216,7 +262,6 @@ pub fn build(b: *std.Build) void {
     h2o.root_module.linkLibrary(decrepit_artifact);
     const tls_include_tree = boringssl.namedLazyPath("ssl_include");
     h2o.root_module.addIncludePath(tls_include_tree);
-    const zlib_lib = zlib.artifact("z");
     h2o.root_module.linkLibrary(zlib_lib);
     bundled_archives.append(b.allocator, zlib_lib.getEmittedBin()) catch unreachable;
     const zstd_lib = zstd.artifact("zstd");

@@ -9,14 +9,9 @@
     "url": "https://github.com/tatsuhiro-t/wslay/archive/refs/tags/release-1.1.1.tar.gz",
     "hash": "sha256-Mo2s1qC7NXiFnXu2rZpr2R3Tux5+fj8dPbPSgoV8OHQ="
   },
-  "zlib-2.1.0+1.4-ZZQ7lf0NAAB3lIFZVRncab_ac6SxbCOXie12TRPZzppi": {
-    "name": "zlib",
-    "url": "git+https://github.com/Ramblurr/zlib.git?ref=update/zlib-1.4#fbea45afd7d7f0dbc93226e6f9f80b2c9ba0be6c",
-    "hash": "sha256-42TOfkURtQCHnspYcCyiqAi9HJs/IId0aYIULY2Gn8g="
-  },
   "N-V-__8AADeSNwCAtCXEaVDOpYKVEwzI_t4kH_e8MqWuSIdE": {
     "name": "zlib",
-    "url": "https://github.com/madler/zlib/archive/99623ef7097352da7993ba614161fd6a311e046e.tar.gz",
+    "url": "https://github.com/madler/zlib/archive/refs/tags/v1.4.tar.gz",
     "hash": "sha256-8//y1MdeMPYztlicPVey/jjQZ2mc9BeKS8FIMUttl8U="
   },
   "zstd-1.5.7-2-KEItkAMwAADNhCbGaImKrjXjnSA51jcqEbGCA3RasVZ9": {
