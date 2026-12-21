@@ -6,13 +6,13 @@ A T3 schedule starts this run daily at 05:00 in a fresh thread. No human answers
 
 Run `git fetch --multiple upstream origin`. If `main` is behind `upstream/main` by a fast-forward only, run `git -C <root> merge --ff-only upstream/main` (`<root>` is the main checkout: `dirname "$(git rev-parse --git-common-dir)"`) and `git push origin upstream/main:main`; if the root checkout is dirty or not on `main`, report it instead.
 
-Then remove earlier runs' leftovers, even when nothing is new: every worktree, local branch, and `upstream` or `origin` branch matching `t3/*dependency-bump*` or `deps/*`, except this thread's, whose `git status --porcelain` is empty and whose `git cherry upstream/main <branch>` prints no `+` line. Use `git worktree remove`, `git branch -D`, and `git push <remote> --delete <branch>`. Report any you keep.
+Then remove earlier runs' leftovers, even when nothing is new: every worktree, local branch, and `upstream` or `origin` branch matching `t3/*dependency-bump*` or `deps/*`, except this thread's, whose `git status --porcelain` is empty and whose `git cherry upstream/main <branch>` prints no `+` line. Use `git worktree remove`, `git branch -D`, and `git push <remote> --delete <branch>`. In each `vendor/*` checkout, run `git worktree prune` and delete every `t3/*dependency-bump*` branch, except this thread's, that points at the same commit as this thread's branch there. Report any you keep.
 
 Compare against the pins on `upstream/main`, not the current checkout. Check every entry in `build.zig.zon`, including lazy ones, and the flake inputs:
 
 - H2O: latest `upstream/master`.
 - Everything else: latest stable release, never a prerelease.
-- Wrapper forks, which package someone else's library for Zig (`Ramblurr/boringssl`): also upstream wrapper commits the fork lacks that change a file in the fork's `build.zig.zon` `.paths`. Only `git -C vendor/<fork> log <pin>..upstream/HEAD -- <paths>` output counts.
+- Wrapper forks, which package someone else's library for Zig (`Ramblurr/boringssl`, `Ramblurr/zstd`): the wrapped library's latest stable release, not the wrapper's tags; also upstream wrapper commits the fork lacks that change a file in the fork's `build.zig.zon` `.paths`. Only `git -C vendor/<fork> log <pin>..upstream/HEAD -- <paths>` output counts.
 - Library forks, which fork the library itself (`Ramblurr/libaegis`): stable releases only.
 - Flake inputs: all except `zig2nix`, which selects Zig:
 
@@ -41,6 +41,8 @@ Follow steps 1 to 4 of [SKILL.md](SKILL.md) for each update, one scoped commit e
 
 The h2o-zig PR is the fork review SKILL.md requires. A fork rebase is clean when `git range-diff <old-base>..<old-tip> <new-base>..<new-tip>` shows every downstream commit adding and removing the same lines as before; changed context lines are fine, including conflicts caused only by neighbouring upstream edits. Publish a clean fork branch before pinning it, because `zon2lock` and Nix need a published commit.
 
+When an upstream tag or default-branch commit contains every downstream fork commit, merged or replaced by an equivalent upstream change, and builds with the current Zig, pin it unmodified instead of the fork. This is straightforward. Tick the fork's item in issue #1 and report the fork as ready for Casey to delete; never delete a repository.
+
 Change Zig only when an update fails to build with the current version; a higher `minimum_zig_version` is not a reason, because Zig does not enforce it. Pick the oldest tagged release every dependency builds with, and update `minimum_zig_version`, `AGENTS.md`, `README.adoc`, and `CHANGELOG.adoc`. If only a dev snapshot works, the update is complicated. Never use `zig-master`.
 
 An update is straightforward when all of these hold; otherwise it is complicated:
@@ -65,4 +67,4 @@ Complete when: the PR has every straightforward update, and no complicated h2o-z
 
 ## 5. Report and clean up
 
-Remove the worktrees of published work; keep those holding complicated updates. This thread's own worktree stays; the next run removes it. End with the PR URL; one line per dependency (old to new, straightforward or complicated); validation results; and each complicated update's blocker, worktree path, and proposed fix.
+Remove the worktrees of published work; keep those holding complicated updates. This thread's own worktree stays; the next run removes it. End with the PR URL; one line per dependency (old to new, straightforward or complicated); validation results; and each complicated update's blocker, worktree path, and proposed fix. Then settle this thread with T3's `t3_thread_organize` tool (`action: "settle"`).
