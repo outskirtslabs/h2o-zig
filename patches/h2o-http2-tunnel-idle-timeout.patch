@@ -9,15 +9,29 @@ idle timer while the count is not 0. Unregistering the stream clears the mark,
 so the idle timer comes back when the stream ends. Other streams keep today's
 behavior.
 
+While H2O waits for the socket to become writable, the 60 s write timeout does
+not run, because H2O arms it only when it submits bytes. On a
+connection with a held stream, a peer that stops reading could then keep the
+connection open forever. So a separate timer, _write.writable_timeout, limits
+that wait to http2.idle_timeout. on_write_complete starts it when it starts the
+wait on a connection with a held stream. h2o_http2_hold_idle_timeout starts it
+when the connection already waits. on_notify_write, close_connection_now and
+the release of the last hold stop it, so a connection without a held stream
+keeps today's behavior. Reads and state changes of streams do not restart it. When it
+expires, the server closes the connection and all its streams. On a
+connection that waits only for the peer's flow-control window, the socket is
+writable, so the notification comes at once and the hold stays.
+
 --- a/include/h2o/http2.h
 +++ b/include/h2o/http2.h
-@@ -40,6 +40,11 @@
+@@ -40,6 +40,12 @@
  
  void h2o_http2_accept(h2o_accept_ctx_t *ctx, h2o_socket_t *sock, struct timeval connected_at);
  int h2o_http2_handle_upgrade(h2o_req_t *req, struct timeval connected_at);
 +/**
 + * Stops the idle timer of the HTTP/2 connection of `req` until the stream of `req` closes. For a tunnel whose handler runs its own
-+ * idle and keepalive timers. `req` must be a request of an HTTP/2 server connection.
++ * idle and keepalive timers. While the connection waits for the socket to become writable, the server closes the connection and all
++ * its streams after http2.idle_timeout. `req` must be a request of an HTTP/2 server connection.
 + */
 +void h2o_http2_hold_idle_timeout(h2o_req_t *req);
  
@@ -48,9 +62,42 @@ behavior.
      } num_streams;
      /* internal */
      h2o_http2_scheduler_node_t scheduler;
+@@ -223,6 +232,10 @@
+         h2o_buffer_t *buf_in_flight;
+         h2o_linklist_t streams_to_proceed;
+         h2o_timer_t timeout_entry;
++        /**
++         * limits the wait for the socket to become writable while a stream holds the idle timeout
++         */
++        h2o_timer_t writable_timeout;
+         h2o_http2_window_t window;
+     } _write;
+     h2o_cache_t *push_memo;
 --- a/lib/http2/connection.c
 +++ b/lib/http2/connection.c
-@@ -158,6 +158,10 @@
+@@ -140,6 +140,21 @@
+     }
+ }
+ 
++static void on_writable_timeout(h2o_timer_t *entry)
++{
++    h2o_http2_conn_t *conn = H2O_STRUCT_FROM_MEMBER(h2o_http2_conn_t, _write.writable_timeout, entry);
++    conn->super.ctx->http2.events.idle_timeouts++;
++    close_connection_now(conn);
++}
++
++/* A stream that holds the idle timeout stops the idle timer, and no other timer runs while the connection waits for the socket to
++ * become writable. This limits that wait. Reads and state changes of streams do not restart it. */
++static void start_writable_timeout(h2o_http2_conn_t *conn)
++{
++    if (!h2o_timer_is_linked(&conn->_write.writable_timeout))
++        h2o_timer_link(conn->super.ctx->loop, conn->super.ctx->globalconf->http2.idle_timeout, &conn->_write.writable_timeout);
++}
++
+ static void update_idle_timeout(h2o_http2_conn_t *conn)
+ {
+     /* do nothing touch anything if write is in progress */
+@@ -158,6 +173,10 @@
      if (conn->num_streams.blocked_by_server != 0)
          return;
  
@@ -61,19 +108,57 @@ behavior.
  SetTimeout:
      conn->_timeout_entry.cb = on_idle_timeout;
      h2o_timer_link(conn->super.ctx->loop, conn->super.ctx->globalconf->http2.idle_timeout, &conn->_timeout_entry);
-@@ -334,6 +338,11 @@
+@@ -334,6 +353,12 @@
      if (stream->blocked_by_server)
          h2o_http2_stream_set_blocked_by_server(conn, stream, 0);
  
 +    if (stream->holds_idle_timeout) {
 +        stream->holds_idle_timeout = 0;
-+        --conn->num_streams.idle_timeout_held;
++        if (--conn->num_streams.idle_timeout_held == 0)
++            h2o_timer_unlink(&conn->_write.writable_timeout);
 +    }
 +
      /* Decrement reset_budget if the stream was reset by peer or by peer's invalid action, otherwise increment. By doing so, we
       * penalize connections that generate resets for >50% of requests. */
      if (stream->reset_by_peer || stream->reset_by_peer_action) {
-@@ -2098,3 +2107,16 @@
+@@ -407,6 +432,7 @@
+     h2o_hpack_dispose_header_table(&conn->_output_header_table);
+     assert(h2o_linklist_is_empty(&conn->_pending_reqs));
+     h2o_timer_unlink(&conn->_timeout_entry);
++    h2o_timer_unlink(&conn->_write.writable_timeout);
+ 
+     if (h2o_timer_is_linked(&conn->_graceful_shutdown_timeout))
+         h2o_timer_unlink(&conn->_graceful_shutdown_timeout);
+@@ -1549,6 +1575,7 @@
+ {
+     h2o_http2_conn_t *conn = sock->data;
+ 
++    h2o_timer_unlink(&conn->_write.writable_timeout);
+     if (err != NULL) {
+         close_connection_now(conn);
+         return;
+@@ -1601,8 +1628,11 @@
+ 
+ #if !H2O_USE_LIBUV
+     if (conn->state == H2O_HTTP2_CONN_STATE_OPEN) {
+-        if (conn->_write.buf->size != 0 || h2o_http2_scheduler_is_active(&conn->scheduler))
++        if (conn->_write.buf->size != 0 || h2o_http2_scheduler_is_active(&conn->scheduler)) {
+             h2o_socket_notify_write(sock, on_notify_write);
++            if (conn->num_streams.idle_timeout_held != 0)
++                start_writable_timeout(conn);
++        }
+         return;
+     }
+ #endif
+@@ -1917,6 +1947,7 @@
+     h2o_buffer_init(&conn->_write.buf, &h2o_http2_wbuf_buffer_prototype);
+     h2o_linklist_init_anchor(&conn->_write.streams_to_proceed);
+     conn->_write.timeout_entry.cb = emit_writereq;
++    conn->_write.writable_timeout.cb = on_writable_timeout;
+     h2o_http2_window_init(&conn->_write.window, conn->peer_settings.initial_window_size);
+     h2o_linklist_init_anchor(&conn->early_data.blocked_streams);
+     conn->is_chromium_dependency_tree = 1; /* initially assume the client is Chromium until proven otherwise */
+@@ -2098,3 +2129,19 @@
      h2o_destroy_connection(&http2conn->super);
      return -1;
  }
@@ -89,4 +174,7 @@ behavior.
 +    stream->holds_idle_timeout = 1;
 +    ++conn->num_streams.idle_timeout_held;
 +    update_idle_timeout(conn);
++    /* the connection may already wait for the socket to become writable */
++    if (conn->_write.buf_in_flight == NULL && h2o_socket_is_writing(conn->sock))
++        start_writable_timeout(conn);
 +}
