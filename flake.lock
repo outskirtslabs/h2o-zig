@@ -150,11 +150,11 @@
     },
     "nixpkgs_3": {
       "locked": {
-        "lastModified": 1798424200,
-        "narHash": "sha256-H8l+ksSgSpS9ybs3vs0irOLGeFIj+GE96WtveJ0fKaw=",
+        "lastModified": 1798466270,
+        "narHash": "sha256-DKDGagxipauOODDJ+hllN33TKBV1IdqxU+fSqgOos8o=",
         "owner": "ramblurr",
         "repo": "nixpkgs",
-        "rev": "fe200be4e96df686f61b93c8f797f08efdb93407",
+        "rev": "39926f40ea3dba689540dcf29a152cfdda8927e3",
         "type": "github"
       },
       "original": {
